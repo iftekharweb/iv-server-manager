@@ -27,8 +27,13 @@ Roughly ordered by value vs. effort. Check items off as they ship.
 - [ ] **Per-server env vars** — key/value list injected into the spawn env.
 - [ ] **Restart on crash** — optional auto-restart with backoff when a server exits non-zero.
 - [ ] **Log persistence to disk** — rolling log file per server, survives app restart.
+- [x] **Crash detection** — the shell outlives the command by design (`cmd /k`, `-NoExit`,
+      `exec bash -i`), so a failed server used to keep a green dot. An exit sentinel appended
+      to the command reports its exit code back through the pty stream; status becomes
+      `crashed (code)` or `exited`, and Run re-runs it.
 - [ ] **Health check / port-up indicator** — poll the server's port and show "listening"
-      vs "starting" vs "down" distinctly.
+      vs "starting" vs "down" distinctly. Complements crash detection: the sentinel proves the
+      process ended, a port probe proves it's actually serving.
 - [ ] **Reorder-safe multi-select** — bulk actions on selected servers.
 - [ ] **Duplicate server** — clone an existing config as a starting point.
 - [ ] **Import from .bat / package.json scripts** — bulk-add servers by parsing an existing
@@ -79,4 +84,8 @@ Roughly ordered by value vs. effort. Check items off as they ship.
 - Primary target is Windows; macOS/Linux are supported in code but less tested, and their
   installers must be built on those OSes.
 - Not code-signed → SmartScreen warning on first run.
-- No hot reload in dev; relaunch `npm start` after code changes.
+- Renderer hot-reloads under `npm run dev`; the Electron **main** process does not — restart
+  after editing anything in `src/main/`.
+- Crash detection relies on the command returning to the shell. A command that terminates the
+  shell outright (a bare `exit`) prints no sentinel — the pty dies instead and the server
+  simply reads as stopped.

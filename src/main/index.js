@@ -169,7 +169,9 @@ function registerIpc() {
   ipcMain.handle('server:stopGroup', (_e, name) => manager.stopMany(serversInGroup(name)));
   ipcMain.handle('server:restartGroup', (_e, name) => manager.restartMany(serversInGroup(name)));
 
-  ipcMain.handle('server:runningIds', () => manager.runningIds());
+  // Seeds the UI's green dots — only servers whose COMMAND is still alive. A
+  // crashed command leaves its shell open, and that pty must not read as running.
+  ipcMain.handle('server:runningIds', () => manager.activeIds());
 
   ipcMain.on('server:input', (_e, { id, data }) => manager.write(id, data));
   ipcMain.on('server:resize', (_e, { id, cols, rows }) => manager.resize(id, cols, rows));

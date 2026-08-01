@@ -74,7 +74,10 @@ class TerminalManager {
    *  getServers()      -> current servers array
    *  getDefaultShell() -> default shell string
    *  getActiveId()     -> selected server id or null
-   *  onStatusChange(id, state)  server pty state change ('running'|'stopped'|'error')
+   *  onStatusChange(id, state, info)  server state change; state is
+   *     'running' | 'exited' | 'crashed' | 'stopped' | 'error', info may carry
+   *     { pid } or { exitCode }. 'exited'/'crashed' mean the COMMAND ended while
+   *     its shell stayed open (see ServerManager._scanExit).
    *  onScratchExit(key)         a scratch pty stopped
    *  onSearchResults(index, count)
    *  onRequestSearch()          Ctrl/Cmd+F pressed inside a terminal
@@ -88,7 +91,7 @@ class TerminalManager {
     if (this._ipcSubscribed) return this._ipcUnsub;
     this._ipcSubscribed = true;
     const offData = window.api.onData(({ id, data }) => this.handleData(id, data));
-    const offState = window.api.onState(({ id, state }) => this.handleState(id, state));
+    const offState = window.api.onState(({ id, state, info }) => this.handleState(id, state, info));
     this._ipcUnsub = () => {
       offData && offData();
       offState && offState();
@@ -274,7 +277,7 @@ class TerminalManager {
     }
   }
 
-  handleState(id, st) {
+  handleState(id, st, info) {
     if (this.isScratchPtyId(id)) {
       const key = this.scratchKeyFromPtyId(id);
       if (st === 'stopped') {
@@ -284,7 +287,7 @@ class TerminalManager {
       }
       return;
     }
-    this.cb.onStatusChange && this.cb.onStatusChange(id, st);
+    this.cb.onStatusChange && this.cb.onStatusChange(id, st, info);
   }
 
   // ---------- scratch terminals (one pty per server) ----------

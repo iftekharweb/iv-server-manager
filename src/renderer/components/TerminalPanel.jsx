@@ -3,7 +3,7 @@ import { FiCopy, FiX, FiDownload } from 'react-icons/fi';
 import { useApp } from '../store/AppStore.jsx';
 import { terminalManager as tm } from '../lib/terminalManager.js';
 import SearchBar from './SearchBar.jsx';
-import { btnGhost, dotClass, dotBase } from '../ui.js';
+import { btnGhost, dotClass, dotBase, statusLabel } from '../ui.js';
 
 export default function TerminalPanel() {
   const { state, actions } = useApp();
@@ -33,6 +33,7 @@ export default function TerminalPanel() {
 
   const server = state.config.servers.find((s) => s.id === activeId) || null;
   const st = server ? state.statuses[server.id] || 'stopped' : null;
+  const stText = server ? statusLabel(st, state.exitCodes[server.id]) : '';
   const info = server ? state.branches[server.id] : null;
 
   const flash = (setter, base, msg) => {
@@ -60,7 +61,7 @@ export default function TerminalPanel() {
           <span className={`${dotBase} ${server ? dotClass(st) : 'bg-grayL dark:bg-gray'}`}></span>
           <span>{server ? server.name : 'No server selected'}</span>
           <span className="text-l-dim dark:text-d-dim font-normal text-[11.5px]">
-            {server ? `· ${st} · ${server.shell}${branchTxt} · ${server.command}` : ''}
+            {server ? `· ${stText} · ${server.shell}${branchTxt} · ${server.command}` : ''}
           </span>
         </div>
         <div className="flex gap-1.5">

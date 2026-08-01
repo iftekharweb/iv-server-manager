@@ -78,7 +78,21 @@ Example (IVTrip backend):
 - **All at once** — top bar: **▶ Run All**, **⟳ Restart All**, **■ Stop All** (the two mass
   actions ask for confirmation first).
 - **Per group** — see [Groups](#groups) below.
-- Status dot: 🟢 running · ⚪ stopped · 🔴 error.
+
+Status dot and the Run button's label track what the **command** is doing, not just whether a
+terminal is open:
+
+| Dot | Label | Meaning |
+|-----|-------|---------|
+| 🟢 | `Running` | the command is alive |
+| 🔴 | `Crashed (1)` | the command exited with an error code (shown in brackets) |
+| 🟠 | `Finished` | the command ended cleanly (exit code 0) — e.g. a build that completed |
+| ⚪ | `Run` | stopped; no terminal running |
+| 🔴 | `Error` | the app couldn't even launch the shell |
+
+After a crash the shell stays open on purpose — your logs, scrollback and prompt are all still
+there, and you can type in the terminal to investigate. Pressing **Run** again relaunches the
+command.
 
 ### Groups
 Give servers an optional **Group** (in Add/Edit — free text, suggests existing groups). When
@@ -366,6 +380,14 @@ renderer writes output into that server's xterm terminal
 Stopping kills the whole tree with `taskkill /PID <pid> /T /F`, because `yarn`/`npm`
 launch child `node` processes that a plain kill would orphan.
 
+**Knowing when a command dies.** The pty runs a *shell*, and that shell deliberately outlives
+the command (`cmd /k`, powershell `-NoExit`, bash `; exec bash -i`) so your logs stay on screen
+and the prompt stays usable. That means the pty's own exit says nothing about the command. So
+`resolveShell` appends a sentinel — `@@IVSM_<token>_EXIT_<code>@@`, printed by the shell right
+after your command — and `ServerManager._scanExit` watches the output stream for it, strips it
+(you never see it), and reports `crashed` / `exited` with the code. The token is generated per
+spawn, so no other output can fake it.
+
 ---
 
 ## 10. Making common changes
@@ -373,10 +395,11 @@ launch child `node` processes that a plain kill would orphan.
 | I want to… | Do this |
 |------------|---------|
 | Change window size / title | `src/main/index.js` → `new BrowserWindow({ width, height, title })` |
-| Add a new shell type | `src/main/shells.js` → add a case in `resolveShell` + option in the two `<select>`s in `index.html` |
+| Add a new shell type | `src/main/shells.js` → add a case in `resolveShell` **and** in `withExitSentinel` (so crash detection works for it), plus the shell list in `availableShells` |
 | Change colors / theme | Tailwind utility classes on components + `src/renderer/ui.js`; palette in `tailwind.config.cjs` (`d`/`l` families); terminal colors `XTERM_THEME_*` in `src/renderer/lib/terminalManager.js` |
-| Change how much log is kept for Copy/Save | `MAX_BUFFER` in `src/renderer/app.js` |
-| Add a button / UI element | markup in `src/renderer/index.html`, wire it in `src/renderer/app.js`, add any IPC in `preload.js` + `src/main/index.js` |
+| Change how much log is kept for Copy/Save | `MAX_BUFFER` in `src/renderer/lib/terminalManager.js` |
+| Change a status dot / label | `dotClass` + `statusLabel` in `src/renderer/ui.js` |
+| Add a button / UI element | the relevant component in `src/renderer/components/`, state in `src/renderer/store/AppStore.jsx`, any IPC in `preload.js` + `src/main/index.js` |
 | Change config location/shape | `src/main/config.js` |
 
 After any change: `npm start` to test, then `npm run dist` to rebuild the exe.
@@ -397,9 +420,19 @@ Git for Windows isn't installed (or not in a standard location). Install it from
 git-scm.com; the app auto-detects `bash.exe` on next launch.
 
 **A server won't start / immediately exits**
-- Check the terminal panel — the process's own error prints there.
+- The dot turns 🔴 and the button reads **Crashed (code)** — the code is the command's own
+  exit status (`9009` on Windows / `127` on bash means "command not found").
+- Check the terminal panel — the process's own error prints there, followed by a
+  `[manager] command failed (code N)` note. The shell is left open at a prompt, so you can
+  type in that same terminal to debug, then press **Run** to try again.
 - Verify the **Folder** exists and the **Command** works when you run it manually in that
   folder. If the folder is missing, the app warns and falls back to the app's directory.
+
+**A server crashed but still showed a green dot**
+Fixed in v1.10.3. Older builds equated "green" with "a terminal is open", and the terminal
+deliberately outlives the command (that's what keeps your logs readable). The app now appends a
+hidden marker after your command that reports its exit code, so a crash flips the dot to red.
+If you still see this, you're on a build older than 1.10.3.
 
 **"Port already in use" after restarting a server**
 The app auto-detects the port from the command (a `-p/--port` flag or a trailing number like
@@ -418,6 +451,7 @@ C++ compiler. If you switched back to plain `node-pty`, you'd need Visual Studio
 Tools with the "Desktop development with C++" workload. Stay on `@lydell/node-pty`.
 
 **Changes don't show up**
-There's no hot reload. Close the app and run `npm start` again. For the exe, run
-`npm run dist` again.
+`npm run dev` hot-reloads the **renderer** (React/UI) automatically. The Electron **main**
+process has no hot reload — after editing anything in `src/main/` or `src/preload.js`, stop and
+re-run `npm run dev`. For the exe, run `npm run dist` again.
 ```

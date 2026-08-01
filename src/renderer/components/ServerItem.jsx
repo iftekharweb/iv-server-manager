@@ -1,7 +1,7 @@
 import { FiPlay, FiRefreshCw, FiSquare, FiEdit2, FiTrash2, FiGitBranch } from 'react-icons/fi';
 import { RxDragHandleDots2 } from 'react-icons/rx';
 import { useApp } from '../store/AppStore.jsx';
-import { mini, dotClass, dotBase } from '../ui.js';
+import { mini, dotClass, dotBase, statusLabel } from '../ui.js';
 
 // `server-item` is kept as a marker class only (querySelector hook for drag-reorder).
 const ITEM_BASE =
@@ -14,6 +14,10 @@ export default function ServerItem({ server: s }) {
   const { state, actions } = useApp();
   const st = state.statuses[s.id] || 'stopped';
   const running = st === 'running';
+  const code = state.exitCodes[s.id];
+  // Run relabels to the outcome once the command ends; pressing it re-runs
+  // (ServerManager.start restarts a server whose command already exited).
+  const runLabel = st === 'stopped' ? 'Run' : statusLabel(st, code);
   const info = state.branches[s.id];
   const active = s.id === state.activeId;
 
@@ -45,7 +49,11 @@ export default function ServerItem({ server: s }) {
         </div>
       ) : null}
       <div className="flex gap-1 mt-2">
-        <button className={`mini ${mini} flex-1`} onClick={run}><FiPlay /> {running ? 'Running' : 'Run'}</button>
+        <button
+          className={`mini ${mini} flex-1 ${st === 'crashed' || st === 'error' ? 'text-dangerL dark:text-danger' : ''}`}
+          title={running ? 'Running' : 'Run'}
+          onClick={run}
+        ><FiPlay /> {runLabel}</button>
         <button className={`mini ${mini} flex-1`} title="Restart" onClick={restart}><FiRefreshCw /></button>
         <button className={`mini ${mini} flex-1`} title="Stop" onClick={stop}><FiSquare /></button>
         <button className={`mini ${mini} flex-none basis-7`} title="Edit" onClick={edit}><FiEdit2 /></button>

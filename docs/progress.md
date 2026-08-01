@@ -244,6 +244,44 @@ Renderer rewritten from one ~1000-line vanilla `app.js` to a React app bundled b
   `src/renderer/lib/terminalManager.js`: `[&_.xterm-viewport]:[scrollbar-width:none]` +
   `[&_.xterm-viewport::-webkit-scrollbar]:hidden`. Wheel scroll still works. Bump 1.10.1 → 1.10.2.
 
+## v1.10.3 changes — Detect a crashed command behind a live shell
+- Fixed: a server whose command failed kept a **green dot** and counted as running. Cause: the
+  status meant "pty alive", but the pty is a *shell* that outlives the command on purpose
+  (`cmd /k`, powershell `-NoExit`, bash `; exec bash -i` — all in `shells.js`). `proc.onExit`
+  only fires when the shell dies, so a crashed `yarn dev` dropping back to a prompt was
+  invisible. `serverManager.js:71` emitted `running` at spawn and nothing ever revoked it.
+- Fix — **exit sentinel**. `resolveShell(shell, command, { exitToken })` appends a second
+  command that prints `@@IVSM_<token>_EXIT_<code>@@` after the user's command, per shell
+  (`withExitSentinel`). `ServerManager._scanExit` watches the pty stream, strips the marker
+  (it's plumbing, never shown), and emits state. Pty stays alive, so logs/scrollback/prompt
+  are untouched. Token is fresh per spawn, so foreign output can't spoof it. Re-running the
+  command by hand in that same terminal re-prints the marker, so status self-corrects.
+- Marker charset is `@`/`_`/alphanumerics only — no quotes, brackets, redirection or glob
+  characters — so it needs no escaping in any of the three shells and survives node-pty's
+  argv→Windows-command-line conversion.
+- cmd needs `call echo %^errorlevel%`, NOT `%errorlevel%`: cmd parses the whole `a & b` line
+  up front, so a plain `%errorlevel%` prints the value from *before* the command ran. The
+  caret survives percent-expansion, the escape phase strips it, and `call` re-expands at
+  execution time. PowerShell captures `$?` and `$LASTEXITCODE` immediately (later statements
+  clobber them) and falls back to `$?` for a failed cmdlet, which leaves `$LASTEXITCODE` null.
+- New statuses: **`crashed`** (non-zero) and **`exited`** (code 0) — both mean "command over,
+  shell still open". `stopped` still means no pty at all. Store keeps `exitCodes` alongside
+  `statuses`; `ui.js` gains `statusLabel` + red/amber dots; sidebar Run button relabels to
+  `Crashed (1)` / `Finished`; panel header and group `running/total` counts follow.
+- `ServerManager.start` now RESTARTS a server whose command already exited (the shell is idle
+  at a prompt) instead of no-oping — otherwise Run was a dead button after a crash. Added
+  `activeIds()` (command alive) and pointed IPC `server:runningIds` at it; `runningIds()` still
+  returns every live pty so stopAll / before-quit cleanup keeps killing crashed shells.
+- Known limit: if the command itself terminates the shell (`exit`), no marker is printed — but
+  then the pty dies and the existing `onExit` → `stopped` path is correct anyway.
+- Verified: real-pty matrix across cmd/powershell/bash (exit 3/4/5, code 0, missing program
+  → 9009/127, failing cmdlet → 1) all report the right code; scanner unit tests (marker split
+  across 3 chunks, foreign token can't spoof, `npm@10.9.0` not withheld, false start released,
+  repeat marker re-fires); end-to-end through ServerManager (failed command settles on
+  `crashed`, shell pty stays alive, NOT in `activeIds`, no marker in the log; a 30s `ping`
+  stays `running`). `vite build` clean (58 modules), `node --check` on all changed main files,
+  app boots 14s with empty stderr. Bump 1.10.2 → 1.10.3.
+
 ## Notes
 - Swapped `node-pty` → `@lydell/node-pty` 1.2.0-beta.12 (prebuilt N-API, no VS C++ compiler needed;
   original node-pty failed: VS Build Tools C++ workload absent).

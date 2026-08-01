@@ -44,6 +44,13 @@ Then open only the specific `src/` file a task touches.
   locks the output exe and the single-file packaging fails (folder build updates, portable/
   installer stay stale). Kill `electron.exe` + `IV Server Manager.exe`, then rebuild.
 - `rtk` wrapper is NOT on PATH in the Bash tool — call `git` directly.
+- Server status ≠ pty alive. The pty runs a shell that OUTLIVES the command by design
+  (`cmd /k`, `-NoExit`, `exec bash -i`), so `proc.onExit` never fires on a crash. Since v1.10.3
+  `resolveShell(shell, cmd, {exitToken})` appends an exit sentinel `@@IVSM_<token>_EXIT_<code>@@`
+  and `ServerManager._scanExit` strips it from the stream and emits `crashed`/`exited`.
+  cmd MUST use `call echo %^errorlevel%` (plain `%errorlevel%` expands before the command runs).
+  Adding a shell means updating `withExitSentinel` too. `runningIds()` = all live ptys (cleanup);
+  `activeIds()` = command still alive (what the UI's green dots use).
 - Git branch per server: fetched at launch/add/edit/run + polled every 4s; async, never
   blocks spawning. Logic in `src/renderer/app.js` (`loadBranches`) + `src/main/git.js`.
 

@@ -3,8 +3,12 @@
 const { exec } = require('child_process');
 const fs = require('fs');
 const pty = require('@lydell/node-pty');
-const { resolveShell } = require('./shells');
+const { resolveShell, newExitToken, exitMarkerPrefix, exitMarkerRe } = require('./shells');
 const { parsePorts, freePorts, waitPortsFree } = require('./ports');
+
+// A marker can be split across two pty chunks. We hold back at most this many
+// trailing characters while a partial marker is still growing.
+const HOLD_MAX = 64;
 
 /**
  * Owns the running pseudo-terminals keyed by server id. Emits output and state
@@ -22,29 +26,48 @@ class ServerManager {
     this.procs = new Map();
   }
 
+  /** Is there a live pty for this id? (True even if its command already exited —
+   *  the shell survives on purpose. Stop/quit cleanup must still see it.) */
   isRunning(id) {
     return this.procs.has(id);
   }
 
+  /** Every live pty id — what cleanup (stopAll, before-quit) must act on. */
   runningIds() {
     return [...this.procs.keys()];
   }
 
+  /** Ids whose COMMAND is still running — what the UI should show as green. */
+  activeIds() {
+    return [...this.procs.entries()].filter(([, e]) => !e.commandExited).map(([id]) => id);
+  }
+
   /**
-   * Spawn a server. If already running, this is a no-op (use restart instead).
+   * Spawn a server. If its command is still running this is a no-op (use restart
+   * instead). If the command already exited but the shell is idle at a prompt,
+   * Run means "run it again" — restart, so the user isn't left clicking a dead
+   * button after a crash.
    * @param {{id,name,folder,command,shell}} server
    */
   start(server) {
-    if (this.procs.has(server.id)) return;
+    const existing = this.procs.get(server.id);
+    if (existing) {
+      if (existing.commandExited) this.restart(server).catch(() => {});
+      return;
+    }
 
     const folder = server.folder && fs.existsSync(server.folder) ? server.folder : process.cwd();
     if (!server.folder || !fs.existsSync(server.folder)) {
       this.onData(server.id, `\x1b[33m[manager] folder not found, using ${folder}\x1b[0m\r\n`);
     }
 
+    // Fresh token per spawn so a stale/echoed marker can never spoof the state.
+    const exitToken = newExitToken();
+    const hasCommand = String(server.command || '').trim().length > 0;
+
     let file, args;
     try {
-      ({ file, args } = resolveShell(server.shell, server.command));
+      ({ file, args } = resolveShell(server.shell, server.command, { exitToken }));
     } catch (err) {
       this.onData(server.id, `\x1b[31m[manager] ${err.message}\x1b[0m\r\n`);
       this.onState(server.id, 'error', { message: err.message });
@@ -66,7 +89,17 @@ class ServerManager {
       return;
     }
 
-    const entry = { proc, pid: proc.pid, server };
+    const entry = {
+      proc,
+      pid: proc.pid,
+      server,
+      exitToken,
+      // Null for a bare interactive shell (the scratch terminal) — resolveShell
+      // injects no sentinel there, so the scanner must stay out of its stream.
+      exitMark: hasCommand ? exitMarkerPrefix(exitToken) : null,
+      tail: '', // partial marker held back between chunks
+      commandExited: false,
+    };
     this.procs.set(server.id, entry);
     this.onState(server.id, 'running', { pid: proc.pid });
     this.onData(
@@ -74,16 +107,72 @@ class ServerManager {
       `\x1b[36m[manager] started "${server.name}" (${server.shell}) in ${folder}\x1b[0m\r\n`
     );
 
-    proc.onData((data) => this.onData(server.id, data));
+    proc.onData((data) => {
+      const text = this._scanExit(entry, server.id, data);
+      if (text) this.onData(server.id, text);
+    });
     proc.onExit(({ exitCode }) => {
       // A restart replaces the entry for this id with a new pty. If that has
       // already happened, this is the OLD pty exiting late — ignore it so we
       // don't wipe the running state of the new process.
       if (this.procs.get(server.id) !== entry) return;
+      if (entry.tail) {
+        this.onData(server.id, entry.tail); // flush any held-back partial marker
+        entry.tail = '';
+      }
       this.procs.delete(server.id);
       this.onData(server.id, `\r\n\x1b[90m[manager] process exited (code ${exitCode})\x1b[0m\r\n`);
       this.onState(server.id, 'stopped', { exitCode });
     });
+  }
+
+  /**
+   * Strip exit-sentinel markers out of a pty chunk and turn them into state.
+   *
+   * The shell outlives the command by design, so the marker is the only signal
+   * that the command itself ended. It's plumbing, not log output, so it never
+   * reaches the terminal. A marker can straddle two chunks, so an in-progress
+   * partial is held in entry.tail until it completes (or is proven not to be a
+   * marker). Re-running the command by hand in that same terminal prints the
+   * marker again, so the status self-corrects.
+   *
+   * @returns {string} the chunk with markers removed and any partial held back
+   */
+  _scanExit(entry, id, chunk) {
+    if (!entry.exitMark) return chunk;
+
+    let buf = entry.tail + chunk;
+    entry.tail = '';
+
+    let code = null;
+    buf = buf.replace(exitMarkerRe(entry.exitToken), (_m, c) => {
+      code = Number(c);
+      return '';
+    });
+
+    // Hold back a trailing fragment only while it could still become a marker.
+    const mark = entry.exitMark;
+    for (let i = Math.max(0, buf.length - HOLD_MAX); i < buf.length; i++) {
+      if (buf[i] !== '@') continue;
+      const cand = buf.slice(i);
+      if (mark.startsWith(cand) || cand.startsWith(mark)) {
+        entry.tail = cand;
+        buf = buf.slice(0, i);
+        break;
+      }
+    }
+
+    if (code !== null) {
+      entry.commandExited = true;
+      // Append the note to this chunk (not a separate onData) so it lands after
+      // the output that preceded the marker, not before it.
+      buf +=
+        code === 0
+          ? '\r\n\x1b[90m[manager] command finished (code 0) — shell still open\x1b[0m\r\n'
+          : `\r\n\x1b[31m[manager] command failed (code ${code}) — shell still open\x1b[0m\r\n`;
+      this.onState(id, code === 0 ? 'exited' : 'crashed', { exitCode: code });
+    }
+    return buf;
   }
 
   /**

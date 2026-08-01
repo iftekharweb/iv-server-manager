@@ -78,6 +78,67 @@ function availableShells() {
   return { bash: onPath('bash'), zsh: onPath('zsh'), sh: true };
 }
 
+// --- exit sentinel -------------------------------------------------------
+//
+// The shell deliberately OUTLIVES the command (`cmd /k`, `-NoExit`,
+// `exec bash -i`) so the log stays readable and the prompt stays usable. That
+// means the pty's own exit tells us nothing about the command: a crashed
+// `yarn dev` leaves a perfectly healthy shell behind. So we append a second
+// command that prints the exit code, and the manager watches the output stream
+// for it (see ServerManager._scanExit).
+//
+// Marker format: @@IVSM_<token>_EXIT_<code>@@
+// Only `@`, `_` and alphanumerics — no quotes, brackets, redirection or glob
+// characters — so it needs zero escaping in cmd, PowerShell or bash and
+// survives node-pty's argv -> Windows command-line conversion untouched.
+// The token is fresh per spawn, so output that happens to contain a marker
+// from some other source can't spoof it.
+
+const EXIT_MARK = '@@IVSM_';
+
+/** Unique-per-spawn token (alphanumeric only, safe in every shell). */
+function newExitToken() {
+  return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+}
+
+/** The literal text that precedes the exit code, e.g. `@@IVSM_ab12cd_EXIT_`. */
+function exitMarkerPrefix(token) {
+  return `${EXIT_MARK}${token}_EXIT_`;
+}
+
+/** Global regex matching a COMPLETE marker; capture group 1 is the exit code. */
+function exitMarkerRe(token) {
+  return new RegExp(`${EXIT_MARK}${token}_EXIT_(-?\\d+)@@`, 'g');
+}
+
+/**
+ * Append the exit sentinel to a user command, in that shell's syntax.
+ * @param {string} shell   shell id ('cmd' | 'powershell' | bash-like)
+ * @param {string} command the user's command (non-empty)
+ * @param {string} mark    exitMarkerPrefix(token)
+ */
+function withExitSentinel(shell, command, mark) {
+  if (shell === 'cmd') {
+    // `call echo %^errorlevel%` defers expansion: cmd parses the whole `a & b`
+    // line up front, so a plain %errorlevel% would print the value from BEFORE
+    // the command ran. The caret survives percent-expansion, is stripped by the
+    // escape phase, and `call` then re-expands at execution time.
+    return `${command} & call echo ${mark}%^errorlevel%@@`;
+  }
+  if (shell === 'powershell') {
+    // $LASTEXITCODE only tracks native commands; fall back to $? for a failed
+    // cmdlet. Capture both immediately — later statements clobber them. Built
+    // with string concatenation so the argument carries no double quotes.
+    return (
+      `${command}; $ivsmOk=$?; $ivsmCode=$LASTEXITCODE; ` +
+      `if ($null -eq $ivsmCode) { if ($ivsmOk) { $ivsmCode = 0 } else { $ivsmCode = 1 } }; ` +
+      `Write-Host ('${mark}' + $ivsmCode + '@@')`
+    );
+  }
+  // bash / zsh / sh — unquoted is safe, the marker has no glob characters.
+  return `${command}; echo ${mark}$?@@`;
+}
+
 /**
  * Resolve a shell id + command into a spawnable file/args pair for node-pty.
  * When command is empty the shell opens interactively (used by the scratch
@@ -85,29 +146,38 @@ function availableShells() {
  * back to a sensible local default.
  * @param {string} shell
  * @param {string} command
+ * @param {{exitToken?: string}} [opts] when exitToken is given (and there IS a
+ *   command), the exit sentinel is appended so the caller can detect the
+ *   command finishing without the shell dying.
  * @returns {{file: string, args: string[]}}
  */
-function resolveShell(shell, command) {
+function resolveShell(shell, command, opts = {}) {
   const hasCmd = String(command || '').trim().length > 0;
+  const mark = hasCmd && opts.exitToken ? exitMarkerPrefix(opts.exitToken) : null;
+  const wrap = (id, cmd) => (mark ? withExitSentinel(id, cmd, mark) : cmd);
 
   if (isWin) {
     switch (shell) {
       case 'powershell':
         return {
           file: 'powershell.exe',
-          args: hasCmd ? ['-NoLogo', '-NoExit', '-Command', command] : ['-NoLogo', '-NoExit'],
+          args: hasCmd
+            ? ['-NoLogo', '-NoExit', '-Command', wrap('powershell', command)]
+            : ['-NoLogo', '-NoExit'],
         };
       case 'bash': {
         const bash = findGitBash();
         if (!bash) throw new Error('Git Bash (bash.exe) not found on this machine.');
         return {
           file: bash,
-          args: hasCmd ? ['-l', '-i', '-c', `${command}; exec bash -i`] : ['-l', '-i'],
+          args: hasCmd
+            ? ['-l', '-i', '-c', `${wrap('bash', command)}; exec bash -i`]
+            : ['-l', '-i'],
         };
       }
       case 'cmd':
       default:
-        return { file: 'cmd.exe', args: hasCmd ? ['/d', '/k', command] : ['/k'] };
+        return { file: 'cmd.exe', args: hasCmd ? ['/d', '/k', wrap('cmd', command)] : ['/k'] };
     }
   }
 
@@ -119,8 +189,15 @@ function resolveShell(shell, command) {
   // Run the command, then drop into an interactive shell so the window stays open.
   return {
     file: sh,
-    args: hasCmd ? ['-i', '-c', `${command}; exec ${sh} -i`] : ['-i'],
+    args: hasCmd ? ['-i', '-c', `${wrap(sh, command)}; exec ${sh} -i`] : ['-i'],
   };
 }
 
-module.exports = { findGitBash, availableShells, resolveShell };
+module.exports = {
+  findGitBash,
+  availableShells,
+  resolveShell,
+  newExitToken,
+  exitMarkerPrefix,
+  exitMarkerRe,
+};

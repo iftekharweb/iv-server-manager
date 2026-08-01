@@ -7,7 +7,11 @@ export const useApp = () => useContext(AppCtx);
 const initialState = {
   config: { defaultShell: 'cmd', servers: [], theme: 'dark', fontSize: 13 },
   shells: { cmd: true, powershell: true, bash: true },
-  statuses: {}, // id -> 'running' | 'stopped' | 'error'
+  // 'running' = command alive. 'crashed'/'exited' = the command ended but its
+  // shell is still open at a prompt (see ServerManager._scanExit). 'stopped' =
+  // no pty at all.
+  statuses: {}, // id -> 'running' | 'crashed' | 'exited' | 'stopped' | 'error'
+  exitCodes: {}, // id -> number   last exit code seen for 'crashed' | 'exited'
   branches: {}, // id -> { branch, dirty } | null
   activeId: null,
   version: '',
@@ -39,8 +43,17 @@ function reducer(state, a) {
       return { ...state, config: a.config };
     case 'SET_VERSION':
       return { ...state, version: a.version };
-    case 'SET_STATUS':
-      return { ...state, statuses: { ...state.statuses, [a.id]: a.st } };
+    case 'SET_STATUS': {
+      const next = { ...state, statuses: { ...state.statuses, [a.id]: a.st } };
+      const code = a.info && a.info.exitCode;
+      if (a.st === 'crashed' || a.st === 'exited') {
+        next.exitCodes = { ...state.exitCodes, [a.id]: code };
+      } else if (state.exitCodes[a.id] !== undefined) {
+        next.exitCodes = { ...state.exitCodes };
+        delete next.exitCodes[a.id];
+      }
+      return next;
+    }
     case 'SET_BRANCHES':
       return { ...state, branches: a.branches };
     case 'SELECT':
@@ -59,11 +72,14 @@ function reducer(state, a) {
     case 'DELETE_SERVER': {
       const statuses = { ...state.statuses };
       const branches = { ...state.branches };
+      const exitCodes = { ...state.exitCodes };
       delete statuses[a.id];
       delete branches[a.id];
+      delete exitCodes[a.id];
       return {
         ...state,
         statuses,
+        exitCodes,
         branches,
         activeId: state.activeId === a.id ? null : state.activeId,
       };
@@ -164,8 +180,8 @@ export function AppProvider({ children }) {
       getServers: () => stateRef.current.config.servers,
       getDefaultShell: () => stateRef.current.config.defaultShell,
       getActiveId: () => stateRef.current.activeId,
-      onStatusChange: (id, st) => {
-        dispatch({ type: 'SET_STATUS', id, st });
+      onStatusChange: (id, st, info) => {
+        dispatch({ type: 'SET_STATUS', id, st, info });
         if (st === 'running') refreshRef.current();
       },
       onScratchExit: () => {},
