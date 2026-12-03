@@ -1,7 +1,7 @@
 'use strict';
 
-// Generates assets/icon.ico — a simple 256x256 32bpp icon (dark tile + accent
-// terminal chevron ">_") with no external deps. Run: node scripts/gen-icon.js
+// Generates assets/icon.ico + assets/icon.png — a simple 256x256 32bpp icon (dark
+// tile + accent terminal chevron ">_") with no external deps. Run: node scripts/gen-icon.js
 const fs = require('fs');
 const path = require('path');
 
@@ -75,3 +75,53 @@ const outDir = path.join(__dirname, '..', 'assets');
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'icon.ico'), ico);
 console.log('Wrote assets/icon.ico', ico.length, 'bytes');
+
+// --- assemble PNG (Linux/macOS can't read .ico) from the same pixels ---
+const zlib = require('zlib');
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td), 0);
+  return Buffer.concat([len, td, crc]);
+}
+
+const ihdr = Buffer.alloc(13);
+ihdr.writeUInt32BE(SIZE, 0);
+ihdr.writeUInt32BE(SIZE, 4);
+ihdr[8] = 8; // bit depth
+ihdr[9] = 6; // color type RGBA
+// compression / filter / interlace = 0
+
+// PNG rows are top-to-bottom RGBA, each prefixed by a filter byte (0 = none).
+const raw = Buffer.alloc(SIZE * (SIZE * 4 + 1));
+for (let y = 0; y < SIZE; y++) {
+  const srcRow = SIZE - 1 - y; // px is stored bottom-to-top
+  const o = y * (SIZE * 4 + 1);
+  for (let x = 0; x < SIZE; x++) {
+    const s = (srcRow * SIZE + x) * 4;
+    const d = o + 1 + x * 4;
+    raw[d] = px[s + 2]; raw[d + 1] = px[s + 1]; raw[d + 2] = px[s]; raw[d + 3] = px[s + 3];
+  }
+}
+
+const png = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  chunk('IHDR', ihdr),
+  chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
+  chunk('IEND', Buffer.alloc(0)),
+]);
+fs.writeFileSync(path.join(outDir, 'icon.png'), png);
+console.log('Wrote assets/icon.png', png.length, 'bytes');

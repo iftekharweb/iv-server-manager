@@ -36,6 +36,15 @@ function send(channel, payload) {
   }
 }
 
+// Windows reads the .ico; Linux/macOS can't decode .ico, so they get the .png.
+const ICON_PATH = path.join(
+  __dirname,
+  '..',
+  '..',
+  'assets',
+  process.platform === 'win32' ? 'icon.ico' : 'icon.png'
+);
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -44,9 +53,7 @@ function createWindow() {
     minHeight: 520,
     backgroundColor: '#12141a',
     title: 'IV Server Manager',
-    ...(fs.existsSync(path.join(__dirname, '..', '..', 'assets', 'icon.ico'))
-      ? { icon: path.join(__dirname, '..', '..', 'assets', 'icon.ico') }
-      : {}),
+    ...(fs.existsSync(ICON_PATH) ? { icon: ICON_PATH } : {}),
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,

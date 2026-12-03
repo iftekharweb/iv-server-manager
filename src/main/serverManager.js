@@ -1,6 +1,6 @@
 'use strict';
 
-const { exec } = require('child_process');
+const { exec, execSync } = require('child_process');
 const fs = require('fs');
 const pty = require('@lydell/node-pty');
 const { resolveShell, newExitToken, exitMarkerPrefix, exitMarkerRe } = require('./shells');
@@ -194,7 +194,12 @@ class ServerManager {
       name: 'Terminal',
       folder: folder || process.cwd(),
       command: '', // no command → interactive shell
-      shell: ['cmd', 'powershell', 'bash'].includes(shell) ? shell : 'cmd',
+      // Any known id; resolveShell maps one that isn't usable here to a local shell.
+      shell: ['cmd', 'powershell', 'bash', 'zsh', 'sh'].includes(shell)
+        ? shell
+        : process.platform === 'win32'
+          ? 'cmd'
+          : 'bash',
     });
   }
 
@@ -227,8 +232,15 @@ class ServerManager {
         exec(`taskkill /PID ${pid} /T /F`, { windowsHide: true }, () => resolve());
         return;
       }
-      // POSIX: node-pty spawns the shell in its own session, so the pty pid is a
-      // process-group leader — negative pid signals the whole group.
+      // POSIX: node-pty spawns the shell in its own session (sid = pty pid). An
+      // interactive shell (`-i`) has job control, so it runs the user's command in a
+      // SEPARATE process group — killing only the shell's group would miss it. Kill
+      // the whole session first (pkill -s), then the group as a fallback.
+      try {
+        execSync(`pkill -KILL -s ${pid}`, { stdio: 'ignore' });
+      } catch (_) {
+        /* no match, or pkill missing */
+      }
       try {
         process.kill(-pid, 'SIGKILL');
       } catch (_) {
